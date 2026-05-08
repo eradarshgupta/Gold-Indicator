@@ -20,12 +20,32 @@ var float anchorPrice = na
 var float baseRange   = na
 
 var line l_a    = na
-var line l_25u  = na, l_50u  = na, l_75u  = na, l_875u = na, l_100u = na, l_125u = na
-var line l_25d  = na, l_50d  = na, l_75d  = na, l_875d = na, l_100d = na, l_125d = na
+var line l_25u  = na
+var line l_50u  = na
+var line l_75u  = na
+var line l_875u = na
+var line l_100u = na
+var line l_125u = na
+var line l_25d  = na
+var line l_50d  = na
+var line l_75d  = na
+var line l_875d = na
+var line l_100d = na
+var line l_125d = na
 
 var label lb_a    = na
-var label lb_25u  = na, lb_50u  = na, lb_75u  = na, lb_875u = na, lb_100u = na, lb_125u = na
-var label lb_25d  = na, lb_50d  = na, lb_75d  = na, lb_875d = na, lb_100d = na, lb_125d = na
+var label lb_25u  = na
+var label lb_50u  = na
+var label lb_75u  = na
+var label lb_875u = na
+var label lb_100u = na
+var label lb_125u = na
+var label lb_25d  = na
+var label lb_50d  = na
+var label lb_75d  = na
+var label lb_875d = na
+var label lb_100d = na
+var label lb_125d = na
 
 var bool pendingBuy  = false
 var bool pendingSell = false
