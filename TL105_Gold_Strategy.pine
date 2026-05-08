@@ -1,0 +1,152 @@
+//@version=5
+indicator("TL.105 Gold Strategy", shorttitle="TL.105", overlay=true, max_lines_count=500, max_labels_count=500)
+
+// ─── Inputs ───────────────────────────────────────────────────────────────────
+coeff         = input.float(0.105,          "Coefficient of Factor",       minval=0.001, step=0.001, group="Strategy")
+multiplierOpt = input.string("1x",          "Range Multiplier",            options=["1x","2x","4x"], group="Strategy")
+anchorHour    = input.int(3,                "Anchor Hour (24h)",           minval=0, maxval=23, group="Anchor")
+anchorMinute  = input.int(30,               "Anchor Minute",               minval=0, maxval=59, group="Anchor")
+tzStr         = input.string("Asia/Kolkata","Timezone",                    group="Anchor", tooltip="e.g. Asia/Kolkata, America/New_York, Europe/London")
+useWicks      = input.bool(false,           "Use Wick as Anchor (Trend Mode)", group="Anchor", tooltip="OFF = Body/Open (Retracement Mode). ON = Wick High/Low (Trend/Target Mode).")
+
+// ─── Range Multiplier ─────────────────────────────────────────────────────────
+multVal = multiplierOpt == "2x" ? 2.0 : multiplierOpt == "4x" ? 4.0 : 1.0
+
+// ─── Anchor Detection ─────────────────────────────────────────────────────────
+isAnchorCandle = hour(time, tzStr) == anchorHour and minute(time, tzStr) == anchorMinute
+
+// ─── Persistent State ─────────────────────────────────────────────────────────
+var float anchorPrice = na
+var float baseRange   = na
+
+var line l_a    = na
+var line l_25u  = na, l_50u  = na, l_75u  = na, l_875u = na, l_100u = na, l_125u = na
+var line l_25d  = na, l_50d  = na, l_75d  = na, l_875d = na, l_100d = na, l_125d = na
+
+var label lb_a    = na
+var label lb_25u  = na, lb_50u  = na, lb_75u  = na, lb_875u = na, lb_100u = na, lb_125u = na
+var label lb_25d  = na, lb_50d  = na, lb_75d  = na, lb_875d = na, lb_100d = na, lb_125d = na
+
+var bool pendingBuy  = false
+var bool pendingSell = false
+
+// ─── Anchor Candle Logic ──────────────────────────────────────────────────────
+if isAnchorCandle
+    // Anchor price: wick (trend mode) or open/body (retracement mode)
+    anchorPrice := useWicks ? (close >= open ? high : low) : open
+
+    // TL.105 Formula
+    sqrtO      = math.sqrt(anchorPrice)
+    sumVal     = sqrtO + coeff
+    squaredVal = math.pow(sumVal, 2)
+    baseRange := (squaredVal - anchorPrice) * multVal
+
+    // Reset pending signals on new day
+    pendingBuy  := false
+    pendingSell := false
+
+    // Delete previous drawings
+    line.delete(l_a)
+    line.delete(l_25u),  line.delete(l_50u),  line.delete(l_75u)
+    line.delete(l_875u), line.delete(l_100u), line.delete(l_125u)
+    line.delete(l_25d),  line.delete(l_50d),  line.delete(l_75d)
+    line.delete(l_875d), line.delete(l_100d), line.delete(l_125d)
+    label.delete(lb_a)
+    label.delete(lb_25u),  label.delete(lb_50u),  label.delete(lb_75u)
+    label.delete(lb_875u), label.delete(lb_100u), label.delete(lb_125u)
+    label.delete(lb_25d),  label.delete(lb_50d),  label.delete(lb_75d)
+    label.delete(lb_875d), label.delete(lb_100d), label.delete(lb_125d)
+
+    // Level prices
+    p25u  = anchorPrice + baseRange * 0.250
+    p50u  = anchorPrice + baseRange * 0.500
+    p75u  = anchorPrice + baseRange * 0.750
+    p875u = anchorPrice + baseRange * 0.875
+    p100u = anchorPrice + baseRange * 1.000
+    p125u = anchorPrice + baseRange * 1.250
+
+    p25d  = anchorPrice - baseRange * 0.250
+    p50d  = anchorPrice - baseRange * 0.500
+    p75d  = anchorPrice - baseRange * 0.750
+    p875d = anchorPrice - baseRange * 0.875
+    p100d = anchorPrice - baseRange * 1.000
+    p125d = anchorPrice - baseRange * 1.250
+
+    // Anchor line
+    l_a := line.new(bar_index, anchorPrice, bar_index + 1, anchorPrice,
+         extend=extend.right, color=color.new(color.white, 30), style=line.style_solid, width=1)
+    lb_a := label.new(bar_index + 2, anchorPrice, "Anchor " + str.tostring(anchorPrice, "#.##"),
+         color=color.new(color.black, 100), textcolor=color.white,
+         style=label.style_label_left, size=size.small)
+
+    // ── Upside lines ──
+    l_25u  := line.new(bar_index, p25u,  bar_index+1, p25u,  extend=extend.right, color=color.new(color.green, 55), style=line.style_dotted, width=1)
+    l_50u  := line.new(bar_index, p50u,  bar_index+1, p50u,  extend=extend.right, color=color.new(color.green, 25), style=line.style_dashed, width=1)
+    l_75u  := line.new(bar_index, p75u,  bar_index+1, p75u,  extend=extend.right, color=color.new(color.green, 40), style=line.style_dotted, width=1)
+    l_875u := line.new(bar_index, p875u, bar_index+1, p875u, extend=extend.right, color=color.new(color.green, 60), style=line.style_dotted, width=1)
+    l_100u := line.new(bar_index, p100u, bar_index+1, p100u, extend=extend.right, color=color.new(color.green,  0), style=line.style_solid,  width=2)
+    l_125u := line.new(bar_index, p125u, bar_index+1, p125u, extend=extend.right, color=color.new(#00e676,     10), style=line.style_dashed, width=1)
+
+    // ── Downside lines ──
+    l_25d  := line.new(bar_index, p25d,  bar_index+1, p25d,  extend=extend.right, color=color.new(color.red,    55), style=line.style_dotted, width=1)
+    l_50d  := line.new(bar_index, p50d,  bar_index+1, p50d,  extend=extend.right, color=color.new(color.red,    25), style=line.style_dashed, width=1)
+    l_75d  := line.new(bar_index, p75d,  bar_index+1, p75d,  extend=extend.right, color=color.new(color.red,    40), style=line.style_dotted, width=1)
+    l_875d := line.new(bar_index, p875d, bar_index+1, p875d, extend=extend.right, color=color.new(color.red,    60), style=line.style_dotted, width=1)
+    l_100d := line.new(bar_index, p100d, bar_index+1, p100d, extend=extend.right, color=color.new(color.red,     0), style=line.style_solid,  width=2)
+    l_125d := line.new(bar_index, p125d, bar_index+1, p125d, extend=extend.right, color=color.new(color.orange, 10), style=line.style_dashed, width=1)
+
+    // ── Upside labels ──
+    lb_25u  := label.new(bar_index+2, p25u,  "TL 25% Buy",          color=color.new(color.black,100), textcolor=color.new(color.green,40), style=label.style_label_left, size=size.small)
+    lb_50u  := label.new(bar_index+2, p50u,  "TL 50% Support",      color=color.new(color.black,100), textcolor=color.green,              style=label.style_label_left, size=size.small)
+    lb_75u  := label.new(bar_index+2, p75u,  "TL 75% Buy Zone",     color=color.new(color.black,100), textcolor=color.new(color.green,30), style=label.style_label_left, size=size.small)
+    lb_875u := label.new(bar_index+2, p875u, "TL 87.5% Buy",        color=color.new(color.black,100), textcolor=color.new(color.green,50), style=label.style_label_left, size=size.small)
+    lb_100u := label.new(bar_index+2, p100u, "▲ TL 100% Target",    color=color.new(color.black,100), textcolor=color.green,              style=label.style_label_left, size=size.normal)
+    lb_125u := label.new(bar_index+2, p125u, "▲ TL 125% Target",    color=color.new(color.black,100), textcolor=#00e676,                  style=label.style_label_left, size=size.small)
+
+    // ── Downside labels ──
+    lb_25d  := label.new(bar_index+2, p25d,  "TL 25% Sell",         color=color.new(color.black,100), textcolor=color.new(color.red,40),  style=label.style_label_left, size=size.small)
+    lb_50d  := label.new(bar_index+2, p50d,  "TL 50% Resistance",   color=color.new(color.black,100), textcolor=color.red,               style=label.style_label_left, size=size.small)
+    lb_75d  := label.new(bar_index+2, p75d,  "TL 75% Sell Zone",    color=color.new(color.black,100), textcolor=color.new(color.red,30),  style=label.style_label_left, size=size.small)
+    lb_875d := label.new(bar_index+2, p875d, "TL 87.5% Sell",       color=color.new(color.black,100), textcolor=color.new(color.red,50),  style=label.style_label_left, size=size.small)
+    lb_100d := label.new(bar_index+2, p100d, "▼ TL 100% Target",    color=color.new(color.black,100), textcolor=color.red,               style=label.style_label_left, size=size.normal)
+    lb_125d := label.new(bar_index+2, p125d, "▼ TL 125% Target",    color=color.new(color.black,100), textcolor=color.orange,            style=label.style_label_left, size=size.small)
+
+// ─── Pending Signal Detection ─────────────────────────────────────────────────
+if not na(anchorPrice) and not na(baseRange)
+    p75u  = anchorPrice + baseRange * 0.750
+    p100u = anchorPrice + baseRange * 1.000
+    p75d  = anchorPrice - baseRange * 0.750
+    p100d = anchorPrice - baseRange * 1.000
+
+    // Upside pending: candle closed above 75% but below 100%
+    if close > p75u and close < p100u
+        pendingBuy := true
+    if close >= p100u
+        pendingBuy := false
+
+    // Downside pending: candle closed below 75% but above 100%
+    if close < p75d and close > p100d
+        pendingSell := true
+    if close <= p100d
+        pendingSell := false
+
+// ─── Entry Signal Logic ───────────────────────────────────────────────────────
+// Buy entry: sell was pending → opposite (green) candle appeared → current breaks above its high
+bullEntry = pendingSell and close[1] > open[1] and high > high[1]
+
+// Sell entry: buy was pending → opposite (red) candle appeared → current breaks below its low
+bearEntry = pendingBuy and close[1] < open[1] and low < low[1]
+
+plotshape(bullEntry, "Buy Entry",  shape.triangleup,   location.belowbar, color.lime, size=size.normal, text="BUY")
+plotshape(bearEntry, "Sell Entry", shape.triangledown,  location.abovebar, color.red,  size=size.normal, text="SELL")
+
+// ─── Pending Background ───────────────────────────────────────────────────────
+bgcolor(pendingBuy  ? color.new(color.green, 92) : na, title="Pending Buy BG")
+bgcolor(pendingSell ? color.new(color.red,   92) : na, title="Pending Sell BG")
+
+// ─── Pending Labels on Chart ──────────────────────────────────────────────────
+if pendingBuy and not pendingBuy[1]
+    label.new(bar_index, high, "PENDING BUY", color=color.new(color.green,20), textcolor=color.white, style=label.style_label_down, size=size.small)
+
+if pendingSell and not pendingSell[1]
+    label.new(bar_index, low, "PENDING SELL", color=color.new(color.red,20), textcolor=color.white, style=label.style_label_up, size=size.small)
