@@ -1,0 +1,462 @@
+//@version=5
+// ╔══════════════════════════════════════════════════════════════════════╗
+// ║  TL.105 PERFECT ENTRY FORMULA — Pine Script v5                      ║
+// ║                                                                      ║
+// ║  WORKED EXAMPLE (O = 4356):                                         ║
+// ║    step 1: root      = sqrt(4356)       = 66.000                    ║
+// ║    step 2: adjusted  = 66.000 + 0.105   = 66.105                    ║
+// ║    step 3: squared   = 66.105 × 66.105  = 4369.873025               ║
+// ║    step 4: baseRange = 4369.873 − 4356  ≈ 13.873                    ║
+// ║    step 5: 1× ≈ 13.87 | 2× ≈ 27.74 | 4× ≈ 55.49                   ║
+// ╚══════════════════════════════════════════════════════════════════════╝
+
+indicator("TL.105 Perfect Entry Formula", shorttitle="TL.105",
+     overlay=true, max_lines_count=500, max_labels_count=500)
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 9 — USER INPUTS
+// ════════════════════════════════════════════════════════════════════════
+
+// — Formula ——————————————————————————————————————————————————————————————
+tlCoeff      = input.float(0.105, "TL Coefficient",
+     minval=0.001, step=0.001, group="Formula",
+     tooltip="Namesake constant. Default 0.105 is the TL.105 strategy value.")
+multOpt      = input.string("1×", "Range Multiplier",
+     options=["1×","2×","4×"], group="Formula",
+     tooltip="1× normal | 2× elevated volatility | 4× extreme volatility")
+
+// — Anchor ———————————————————————————————————————————————————————————————
+anchorMethod = input.string("Daily Session Break", "Anchor Detection Method",
+     options=["Daily Session Break","Fixed Time 22:00 UTC"], group="Anchor",
+     tooltip="Daily Session Break uses Pine's built-in session change (best for XAUUSD). Fixed Time checks for 22:00 UTC explicitly.")
+anchorModeOpt = input.string("Auto", "Anchor Mode",
+     options=["Auto","Wick (Trend)","Body (Retracement)"], group="Anchor",
+     tooltip="Wick: levels from High/Low. Body: levels from Open/Close body. Auto: starts Wick, switches to Body on Pending, back to Wick on 100% hit.")
+
+// — Levels Visibility ————————————————————————————————————————————————————
+show25   = input.bool(true, "Show ±25% levels",   group="Levels — Visibility")
+show50   = input.bool(true, "Show ±50% levels",   group="Levels — Visibility")
+show75   = input.bool(true, "Show ±75% levels",   group="Levels — Visibility")
+show875  = input.bool(true, "Show ±87.5% levels", group="Levels — Visibility")
+show100  = input.bool(true, "Show ±100% levels",  group="Levels — Visibility")
+show125  = input.bool(true, "Show ±125% levels",  group="Levels — Visibility")
+
+// — Levels Colors ————————————————————————————————————————————————————————
+colAnchor = input.color(color.new(color.white,  20), "Anchor Color",   group="Levels — Colors")
+col25     = input.color(color.new(color.gray,   40), "±25% Color",     group="Levels — Colors")
+col50     = input.color(color.new(color.blue,   20), "±50% Color",     group="Levels — Colors")
+col75     = input.color(color.new(color.yellow, 10), "±75% Color",     group="Levels — Colors")
+col875    = input.color(color.new(color.orange,  0), "±87.5% Color",   group="Levels — Colors")
+colUp100  = input.color(color.new(color.lime,    0), "+100% Color",    group="Levels — Colors")
+colDn100  = input.color(color.new(color.red,     0), "−100% Color",    group="Levels — Colors")
+col125    = input.color(color.new(color.gray,   50), "±125% Color",    group="Levels — Colors")
+
+// — Entry Signals ————————————————————————————————————————————————————————
+showEntries = input.bool(true,  "Show Entry Signals",       group="Entry Signals")
+entryProx   = input.float(1.0,  "Entry Proximity (points)", group="Entry Signals",
+     minval=0.0, step=0.1,
+     tooltip="Max distance from price to a key level to qualify for an entry signal.")
+
+// — Display ——————————————————————————————————————————————————————————————
+showPanel  = input.bool(true, "Show Info Panel",      group="Display")
+showLabels = input.bool(true, "Show Level Labels",    group="Display")
+extendR    = input.bool(true, "Extend Lines To Right", group="Display")
+
+// ════════════════════════════════════════════════════════════════════════
+// MULTIPLIER NUMERIC VALUE
+// ════════════════════════════════════════════════════════════════════════
+multVal = multOpt == "2×" ? 2.0 : multOpt == "4×" ? 4.0 : 1.0
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 2 — ANCHOR DETECTION
+// ════════════════════════════════════════════════════════════════════════
+// Option A: session change — fires at 22:00 UTC for XAUUSD on TradingView
+isNewSession  = ta.change(time("D")) != 0
+
+// Option B: fixed UTC time — explicit 22:00 UTC check
+utcHour       = hour(time, "UTC")
+utcMinute     = minute(time, "UTC")
+isFixedAnchor = utcHour == 22 and utcMinute == 0
+
+isAnchorCandle = anchorMethod == "Daily Session Break" ? isNewSession : isFixedAnchor
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 5 — PERSISTENT STATE VARIABLES
+// ════════════════════════════════════════════════════════════════════════
+var float  anchorOpen        = na
+var float  anchorHigh        = na
+var float  anchorLow         = na
+var float  anchorBodyTop     = na
+var float  anchorBodyBottom  = na
+var float  finalRange        = na
+var int    anchorBarIdx      = na
+var string activeMode        = "Wick"
+
+var bool   upside75Broken      = false
+var bool   upside100Hit        = false
+var bool   downside75Broken    = false
+var bool   downside100Hit      = false
+var bool   upsidePending       = false
+var bool   downsidePending     = false
+var bool   upsideStructureDone = false
+var bool   downsideStructureDone = false
+var bool   awaiting25Confirm   = false
+var string awaitingDir         = "none"
+
+var float  lastRedCandleLow    = na
+var float  lastGreenCandleHigh = na
+
+// ════════════════════════════════════════════════════════════════════════
+// DRAWING ARRAYS — every line/label tracked for clean deletion
+// ════════════════════════════════════════════════════════════════════════
+var array<line>  allLines  = array.new<line>()
+var array<label> allLabels = array.new<label>()
+
+// ════════════════════════════════════════════════════════════════════════
+// HELPER: delete all tracked drawing objects
+// ════════════════════════════════════════════════════════════════════════
+clearDrawings() =>
+    int lsz = array.size(allLines)
+    if lsz > 0
+        for i = 0 to lsz - 1
+            line.delete(array.get(allLines, i))
+    array.clear(allLines)
+    int lbsz = array.size(allLabels)
+    if lbsz > 0
+        for i = 0 to lbsz - 1
+            label.delete(array.get(allLabels, i))
+    array.clear(allLabels)
+
+// ════════════════════════════════════════════════════════════════════════
+// HELPER: draw one level line + optional label
+// refPrice + pct * finalRange = actual price (pct negative = downside)
+// ════════════════════════════════════════════════════════════════════════
+drawLevel(refPrice, pct, lbl, col, lstyle, lwidth, visible) =>
+    if visible and not na(refPrice) and not na(anchorBarIdx) and not na(finalRange)
+        float price = refPrice + pct * finalRange
+        ln = line.new(anchorBarIdx, price, bar_index, price,
+             extend = extendR ? extend.right : extend.none,
+             color  = col, style = lstyle, width = lwidth)
+        array.push(allLines, ln)
+        if showLabels
+            lb = label.new(bar_index + 2, price,
+                 lbl + " @ " + str.tostring(price, "#.##"),
+                 color     = color.new(color.black, 100),
+                 textcolor = col,
+                 style     = label.style_label_left,
+                 size      = size.small)
+            array.push(allLabels, lb)
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 3+4 — DRAW ALL LEVELS
+// Called on anchor detection and whenever Wick/Body mode changes.
+// ════════════════════════════════════════════════════════════════════════
+redrawLevels() =>
+    clearDrawings()
+    if not na(anchorOpen) and not na(finalRange) and not na(anchorBarIdx)
+        bool useWick = activeMode == "Wick"
+        // Wick mode:  upside from LOW,       downside from HIGH
+        // Body mode:  upside from bodyBOTTOM, downside from bodyTOP
+        float upRef = useWick ? anchorLow        : anchorBodyBottom
+        float dnRef = useWick ? anchorHigh       : anchorBodyTop
+        string tag  = " [" + activeMode + "]"
+
+        // Anchor (0%) line
+        ln0 = line.new(anchorBarIdx, anchorOpen, bar_index, anchorOpen,
+             extend = extendR ? extend.right : extend.none,
+             color  = colAnchor, style = line.style_solid, width = 2)
+        array.push(allLines, ln0)
+        if showLabels
+            lb0 = label.new(bar_index + 2, anchorOpen,
+                 "Anchor 0% @ " + str.tostring(anchorOpen, "#.##") + tag,
+                 color     = color.new(color.black, 100),
+                 textcolor = colAnchor,
+                 style     = label.style_label_left,
+                 size      = size.small)
+            array.push(allLabels, lb0)
+
+        // Upside levels (positive pct from upRef)
+        drawLevel(upRef,  0.250, "+25%"   + tag, col25,    line.style_dotted, 1, show25)
+        drawLevel(upRef,  0.500, "+50%"   + tag, col50,    line.style_dashed, 1, show50)
+        drawLevel(upRef,  0.750, "+75%"   + tag, col75,    line.style_dashed, 1, show75)
+        drawLevel(upRef,  0.875, "+87.5%" + tag, col875,   line.style_dotted, 1, show875)
+        drawLevel(upRef,  1.000, "+100%"  + tag, colUp100, line.style_solid,  2, show100)
+        drawLevel(upRef,  1.250, "+125%"  + tag, col125,   line.style_dotted, 1, show125)
+
+        // Downside levels (negative pct from dnRef)
+        drawLevel(dnRef, -0.250, "−25%"   + tag, col25,    line.style_dotted, 1, show25)
+        drawLevel(dnRef, -0.500, "−50%"   + tag, col50,    line.style_dashed, 1, show50)
+        drawLevel(dnRef, -0.750, "−75%"   + tag, col75,    line.style_dashed, 1, show75)
+        drawLevel(dnRef, -0.875, "−87.5%" + tag, col875,   line.style_dotted, 1, show875)
+        drawLevel(dnRef, -1.000, "−100%"  + tag, colDn100, line.style_solid,  2, show100)
+        drawLevel(dnRef, -1.250, "−125%"  + tag, col125,   line.style_dotted, 1, show125)
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 2 — ON ANCHOR CANDLE: capture, compute, reset, draw
+// ════════════════════════════════════════════════════════════════════════
+if isAnchorCandle
+    anchorOpen        := open
+    anchorHigh        := high
+    anchorLow         := low
+    anchorBodyTop     := math.max(open, close)
+    anchorBodyBottom  := math.min(open, close)
+    anchorBarIdx      := bar_index
+
+    // Section 1: TL.105 formula
+    float root      = math.sqrt(anchorOpen)
+    float adjusted  = root + tlCoeff
+    float squared   = adjusted * adjusted
+    float baseRange = squared - anchorOpen
+    finalRange     := baseRange * multVal
+
+    // Reset all structure flags
+    upside75Broken        := false
+    upside100Hit          := false
+    downside75Broken      := false
+    downside100Hit        := false
+    upsidePending         := false
+    downsidePending       := false
+    upsideStructureDone   := false
+    downsideStructureDone := false
+    awaiting25Confirm     := false
+    awaitingDir           := "none"
+    lastRedCandleLow      := na
+    lastGreenCandleHigh   := na
+
+    activeMode := anchorModeOpt == "Body (Retracement)" ? "Body" : "Wick"
+
+    redrawLevels()
+
+// ════════════════════════════════════════════════════════════════════════
+// LIVE LEVEL PRICES (recalculated each bar for state + signal logic)
+// ════════════════════════════════════════════════════════════════════════
+bool  useWickNow = activeMode == "Wick"
+float upRef_now  = na(anchorOpen) ? na : useWickNow ? anchorLow       : anchorBodyBottom
+float dnRef_now  = na(anchorOpen) ? na : useWickNow ? anchorHigh      : anchorBodyTop
+float fr         = nz(finalRange)
+
+float up25  = na(upRef_now) ? na : upRef_now + fr * 0.250
+float up50  = na(upRef_now) ? na : upRef_now + fr * 0.500
+float up75  = na(upRef_now) ? na : upRef_now + fr * 0.750
+float up875 = na(upRef_now) ? na : upRef_now + fr * 0.875
+float up100 = na(upRef_now) ? na : upRef_now + fr * 1.000
+float up125 = na(upRef_now) ? na : upRef_now + fr * 1.250
+
+float dn25  = na(dnRef_now) ? na : dnRef_now - fr * 0.250
+float dn50  = na(dnRef_now) ? na : dnRef_now - fr * 0.500
+float dn75  = na(dnRef_now) ? na : dnRef_now - fr * 0.750
+float dn875 = na(dnRef_now) ? na : dnRef_now - fr * 0.875
+float dn100 = na(dnRef_now) ? na : dnRef_now - fr * 1.000
+float dn125 = na(dnRef_now) ? na : dnRef_now - fr * 1.250
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 5 — STATE MACHINE (confirmed bars only — no repainting)
+// ════════════════════════════════════════════════════════════════════════
+if barstate.isconfirmed and not na(anchorOpen)
+
+    // Track directional candles for entry signals (Section 6)
+    if close < open
+        lastRedCandleLow    := low
+    else if close > open
+        lastGreenCandleHigh := high
+
+    bool modeChanged = false
+
+    // 75% level breaks
+    if not na(up75) and high >= up75 and not upside75Broken
+        upside75Broken := true
+    if not na(dn75) and low <= dn75 and not downside75Broken
+        downside75Broken := true
+
+    // 100% hit — upside structure complete
+    if not na(up100) and high >= up100 and not upside100Hit
+        upside100Hit          := true
+        upsideStructureDone   := true
+        awaiting25Confirm     := true
+        awaitingDir           := "down"
+        if anchorModeOpt == "Auto" and activeMode != "Wick"
+            activeMode  := "Wick"
+            modeChanged := true
+
+    // 100% hit — downside structure complete
+    if not na(dn100) and low <= dn100 and not downside100Hit
+        downside100Hit         := true
+        downsideStructureDone  := true
+        awaiting25Confirm      := true
+        awaitingDir            := "up"
+        if anchorModeOpt == "Auto" and activeMode != "Wick"
+            activeMode  := "Wick"
+            modeChanged := true
+
+    // Pending: 75% broken, price retreated below 50% — switch to Body mode
+    if upside75Broken and not upside100Hit and not upsidePending
+        if not na(up50) and close < up50
+            upsidePending := true
+            if anchorModeOpt == "Auto" and activeMode != "Body"
+                activeMode  := "Body"
+                modeChanged := true
+
+    if downside75Broken and not downside100Hit and not downsidePending
+        if not na(dn50) and close > dn50
+            downsidePending := true
+            if anchorModeOpt == "Auto" and activeMode != "Body"
+                activeMode  := "Body"
+                modeChanged := true
+
+    // 25% rule confirmation (post-structure)
+    if upsideStructureDone and awaiting25Confirm and awaitingDir == "down"
+        if not na(dn25) and low < dn25
+            awaiting25Confirm := false
+    if downsideStructureDone and awaiting25Confirm and awaitingDir == "up"
+        if not na(up25) and high > up25
+            awaiting25Confirm := false
+
+    if modeChanged
+        redrawLevels()
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 6 — ENTRY SIGNALS
+// Sell: near upper level + last red candle low broken
+// Buy:  near lower level + last green candle high broken
+// ════════════════════════════════════════════════════════════════════════
+bool atUpperLevel = not na(up75) and (
+     (not na(up75)  and math.abs(high - up75)  <= entryProx) or
+     (not na(up875) and math.abs(high - up875) <= entryProx) or
+     (not na(up100) and math.abs(high - up100) <= entryProx) or
+     (not na(up125) and math.abs(high - up125) <= entryProx))
+
+bool sellSignal = showEntries and barstate.isconfirmed and
+     atUpperLevel and not na(lastRedCandleLow) and low < lastRedCandleLow
+
+bool atLowerLevel = not na(dn75) and (
+     (not na(dn75)  and math.abs(low - dn75)  <= entryProx) or
+     (not na(dn875) and math.abs(low - dn875) <= entryProx) or
+     (not na(dn100) and math.abs(low - dn100) <= entryProx) or
+     (not na(dn125) and math.abs(low - dn125) <= entryProx))
+
+bool buySignal = showEntries and barstate.isconfirmed and
+     atLowerLevel and not na(lastGreenCandleHigh) and high > lastGreenCandleHigh
+
+plotshape(buySignal,  "TL.105 BUY",  shape.triangleup,
+     location.belowbar, color.lime, size=size.normal, text="BUY")
+plotshape(sellSignal, "TL.105 SELL", shape.triangledown,
+     location.abovebar, color.red,  size=size.normal, text="SELL")
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 7 — INFO PANEL TABLE
+// ════════════════════════════════════════════════════════════════════════
+var table infoTable = table.new(position.top_right, 2, 11,
+     bgcolor      = color.new(color.black, 15),
+     border_width = 1,
+     border_color = color.new(color.gray,  50))
+
+if showPanel
+    bool   noData    = na(anchorOpen)
+    string anchorStr = noData ? "Waiting for anchor..." : str.tostring(anchorOpen, "#.##")
+    string baseStr   = noData ? "—" : str.tostring(fr / multVal, "#.###")
+    string fRngStr   = noData ? "—" : str.tostring(fr, "#.###")
+    string modeStr   = noData ? "—" : activeMode
+    string up100Str  = noData ? "—" : upside100Hit   ? "HIT" :
+         (na(up100) ? "—" : str.tostring(up100, "#.##") + " pending")
+    string dn100Str  = noData ? "—" : downside100Hit ? "HIT" :
+         (na(dn100) ? "—" : str.tostring(dn100, "#.##") + " pending")
+    string upPStr    = upsidePending   ? "YES" : "NO"
+    string dnPStr    = downsidePending ? "YES" : "NO"
+    string a25Str    = awaiting25Confirm ? "YES (" + awaitingDir + ")" : "NO"
+
+    color keyCol   = color.new(color.gray, 0)
+    color bgCell   = color.new(color.black, 40)
+
+    table.cell(infoTable, 0, 0,  "Anchor Open (O)",   text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 0,  anchorStr,            text_color=color.white, bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 1,  "Base Range",         text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 1,  baseStr,              text_color=color.white, bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 2,  "Multiplier",         text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 2,  multOpt,              text_color=color.white, bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 3,  "Final Range",        text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 3,  fRngStr,              text_color=color.yellow,bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 4,  "Anchor Mode",        text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 4,  modeStr,              text_color=color.cyan,  bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 5,  "Upside 100%",        text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 5,  up100Str,
+         text_color = upside100Hit   ? color.lime  : color.white,
+         bgcolor    = bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 6,  "Downside 100%",      text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 6,  dn100Str,
+         text_color = downside100Hit ? color.lime  : color.white,
+         bgcolor    = bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 7,  "Upside Pending?",    text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 7,  upPStr,
+         text_color = upsidePending   ? color.red   : color.green,
+         bgcolor    = bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 8,  "Downside Pending?",  text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 8,  dnPStr,
+         text_color = downsidePending ? color.red   : color.green,
+         bgcolor    = bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 9,  "Await 25% Confirm?", text_color=keyCol,     bgcolor=bgCell, text_size=size.small)
+    table.cell(infoTable, 1, 9,  a25Str,
+         text_color = awaiting25Confirm ? color.yellow : color.green,
+         bgcolor    = bgCell, text_size=size.small)
+    table.cell(infoTable, 0, 10, "TL.105 Strategy",
+         text_color=color.new(color.gray,40), bgcolor=bgCell, text_size=size.tiny)
+    table.cell(infoTable, 1, 10, "Not financial advice",
+         text_color=color.new(color.gray,40), bgcolor=bgCell, text_size=size.tiny)
+
+// ════════════════════════════════════════════════════════════════════════
+// SECTION 8 — ALERTS (all 13 conditions)
+// ════════════════════════════════════════════════════════════════════════
+alertcondition(isAnchorCandle,
+     "TL.105 Anchor Set",
+     "TL.105 Anchor set | {{ticker}} | O={{open}}")
+
+alertcondition(not na(up25) and ta.crossover(high, up25),
+     "TL.105 Crossed +25%",   "TL.105 +25% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(dn25) and ta.crossunder(low, dn25),
+     "TL.105 Crossed -25%",   "TL.105 -25% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(up50) and ta.crossover(high, up50),
+     "TL.105 Crossed +50%",   "TL.105 +50% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(dn50) and ta.crossunder(low, dn50),
+     "TL.105 Crossed -50%",   "TL.105 -50% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(up75) and ta.crossover(high, up75),
+     "TL.105 Crossed +75%",   "TL.105 +75% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(dn75) and ta.crossunder(low, dn75),
+     "TL.105 Crossed -75%",   "TL.105 -75% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(up875) and ta.crossover(high, up875),
+     "TL.105 Crossed +87.5%", "TL.105 +87.5% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(dn875) and ta.crossunder(low, dn875),
+     "TL.105 Crossed -87.5%", "TL.105 -87.5% crossed | {{ticker}} | {{close}}")
+
+alertcondition(upside100Hit and not upside100Hit[1],
+     "TL.105 Hit +100% (Upside Complete)",
+     "TL.105 UPSIDE STRUCTURE COMPLETE | {{ticker}} | {{close}}")
+alertcondition(downside100Hit and not downside100Hit[1],
+     "TL.105 Hit -100% (Downside Complete)",
+     "TL.105 DOWNSIDE STRUCTURE COMPLETE | {{ticker}} | {{close}}")
+
+alertcondition(not na(up125) and ta.crossover(high, up125),
+     "TL.105 Crossed +125%",  "TL.105 +125% crossed | {{ticker}} | {{close}}")
+alertcondition(not na(dn125) and ta.crossunder(low, dn125),
+     "TL.105 Crossed -125%",  "TL.105 -125% crossed | {{ticker}} | {{close}}")
+
+alertcondition(upsidePending and not upsidePending[1],
+     "TL.105 Upside Pending",
+     "TL.105 UPSIDE PENDING | {{ticker}} — expect revisit of +100%")
+alertcondition(downsidePending and not downsidePending[1],
+     "TL.105 Downside Pending",
+     "TL.105 DOWNSIDE PENDING | {{ticker}} — expect revisit of -100%")
+
+alertcondition(upsideStructureDone and awaiting25Confirm and
+     not na(dn25) and low < dn25,
+     "TL.105 25% Rule — Downtrend Confirmed",
+     "TL.105 NEW DOWNTREND confirmed (25% rule) | {{ticker}} | {{close}}")
+alertcondition(downsideStructureDone and awaiting25Confirm and
+     not na(up25) and high > up25,
+     "TL.105 25% Rule — Uptrend Confirmed",
+     "TL.105 NEW UPTREND confirmed (25% rule) | {{ticker}} | {{close}}")
+
+alertcondition(buySignal,
+     "TL.105 BUY Entry Triggered",
+     "TL.105 BUY entry | {{ticker}} | {{close}}")
+alertcondition(sellSignal,
+     "TL.105 SELL Entry Triggered",
+     "TL.105 SELL entry | {{ticker}} | {{close}}")
